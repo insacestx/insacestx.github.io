@@ -1288,16 +1288,17 @@ async function sendApplication() {
     `;
   }
 
-  const AJAX_TIMEOUT_MS = 20000;
+  const AJAX_TIMEOUT_MS = 40000;
 
   const postToFormSubmit = async (includeCc) => {
-    const payload = {};
+    // URL-encoded body + only the Accept header = a "simple" CORS request (no slow preflight).
+    const payload = new URLSearchParams();
     fields.forEach(([name, value]) => {
       if (name === "_cc" && !includeCc) return;
-      payload[name] = value;
+      payload.append(name, value);
     });
     if (!includeCc && agentEmail !== OFFICE_EMAIL) {
-      payload["Delivery Note"] = `CC to ${agentEmail} failed; sent to office only. Please forward.`;
+      payload.append("Delivery Note", `CC to ${agentEmail} failed; sent to office only. Please forward.`);
     }
 
     const controller = new AbortController();
@@ -1306,8 +1307,8 @@ async function sendApplication() {
     try {
       const response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify(payload),
+        headers: { Accept: "application/json" },
+        body: payload,
         signal: controller.signal
       });
 
