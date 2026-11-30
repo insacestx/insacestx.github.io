@@ -111,10 +111,12 @@ function initWizardNav() {
       window.location.href = COI_THANK_YOU_URL;
     } catch (err) {
       console.error("COI submit failed:", err);
+      const detail = String((err && err.message) || err || "");
       showCoiError(
         coiIsSpanish()
           ? "No pudimos enviar su solicitud. Por favor intente de nuevo. Si el problema continúa, escríbanos a " + COI_EMAIL + "."
-          : "We couldn't send your request. Please try again. If the problem continues, email us at " + COI_EMAIL + "."
+          : "We couldn't send your request. Please try again. If the problem continues, email us at " + COI_EMAIL + ".",
+        detail
       );
       sending = false;
       if (submitBtn) {
@@ -174,26 +176,32 @@ async function sendCoi(form) {
       body: payload,
       signal: controller.signal
     });
+  } catch (err) {
+    throw new Error(err && err.name === "AbortError" ? "Timed out" : "Network error: " + (err && err.message));
   } finally {
     clearTimeout(timer);
   }
 
+  let raw = "";
   let result = null;
   try {
-    result = await res.json();
+    raw = await res.text();
+    result = JSON.parse(raw);
   } catch (_) {
     /* non-JSON response */
   }
 
+  console.log("COI FormSubmit response:", res.status, raw.slice(0, 300));
+
   const success = result && (result.success === true || result.success === "true");
   if (!res.ok || !success) {
-    const detail = (result && result.message) || "HTTP " + res.status;
-    throw new Error(detail);
+    const detail = (result && result.message) || raw.slice(0, 120) || "";
+    throw new Error("HTTP " + res.status + (detail ? " - " + detail : ""));
   }
 }
 
 /* ---------- ERROR UI ---------- */
-function showCoiError(message) {
+function showCoiError(message, detail) {
   clearCoiError();
 
   const box = document.createElement("div");
@@ -202,6 +210,13 @@ function showCoiError(message) {
   box.style.cssText =
     "background:#fef2f2; border:1px solid #fecaca; color:#991b1b; border-radius:10px; padding:12px 14px; margin:12px 0; font-size:0.95rem;";
   box.textContent = message;
+
+  if (detail) {
+    const d = document.createElement("div");
+    d.style.cssText = "margin-top:6px; font-size:0.8rem; color:#b91c1c; opacity:0.85;";
+    d.textContent = "Details: " + detail;
+    box.appendChild(d);
+  }
 
   const nav = document.querySelector('.form-step[data-step="4"] .wizard-nav');
   if (nav && nav.parentNode) {
