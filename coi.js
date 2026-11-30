@@ -1,7 +1,16 @@
+const COI_EMAIL = "coi@insaces.com";
+const COI_AJAX_URL = "https://formsubmit.co/ajax/" + COI_EMAIL;
+const COI_THANK_YOU_URL = "https://insaces.com/thank-you.html";
+const COI_MAX_FILE_BYTES = 4 * 1024 * 1024; // FormSubmit allows about 5 MB total
+const COI_TIMEOUT_MS = 45000;
+
 document.addEventListener("DOMContentLoaded", function () {
   initWizardNav();
-  initCoiSubmitBridge();
 });
+
+function coiIsSpanish() {
+  return (localStorage.getItem("acesLang") || "en") === "es";
+}
 
 /* ---------- WIZARD NAVIGATION ---------- */
 function initWizardNav() {
@@ -57,37 +66,151 @@ function initWizardNav() {
     });
   });
 
-  // Keep native submit behavior; just guard and improve UX.
-  if (form) {
-    form.addEventListener("submit", function (e) {
-      const finalStepVisible = document.querySelector('.form-step[data-step="4"]')?.classList.contains("active");
+  if (!form) return;
 
-      if (!finalStepVisible) {
-        e.preventDefault();
-        showStep(4);
-        return;
-      }
+  let sending = false;
 
-      if (!form.checkValidity()) {
-        e.preventDefault();
-        form.reportValidity();
+  form.addEventListener("submit", async function (e) {
+    // Always handle the submit ourselves so FormSubmit pages never show to visitors.
+    e.preventDefault();
+    if (sending) return;
+
+    const finalStepVisible = document
+      .querySelector('.form-step[data-step="4"]')
+      ?.classList.contains("active");
+
+    if (!finalStepVisible) {
+      showStep(4);
+      return;
+    }
+
+    if (!form.checkValidity()) {
+      form.reportValidity();
+      return;
+    }
+
+    clearCoiError();
+
+    const sizeError = checkFileSizes(form);
+    if (sizeError) {
+      showCoiError(sizeError);
+      return;
+    }
+
+    const submitBtn = form.querySelector('button[type="submit"]');
+    const originalLabel = submitBtn ? submitBtn.textContent : "";
+
+    sending = true;
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = coiIsSpanish() ? "Enviando..." : "Sending...";
+    }
+
+    try {
+      await sendCoi(form);
+      window.location.href = COI_THANK_YOU_URL;
+    } catch (err) {
+      console.error("COI submit failed:", err);
+      showCoiError(
+        coiIsSpanish()
+          ? "No pudimos enviar su solicitud. Por favor intente de nuevo. Si el problema continúa, escríbanos a " + COI_EMAIL + "."
+          : "We couldn't send your request. Please try again. If the problem continues, email us at " + COI_EMAIL + "."
+      );
+      sending = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = originalLabel;
       }
+    }
+  });
+}
+
+/* ---------- FILE SIZE CHECK ---------- */
+function checkFileSizes(form) {
+  const input = form.querySelector('input[type="file"][name="documents"]');
+  if (!input || !input.files) return "";
+
+  let total = 0;
+  for (const file of input.files) total += file.size;
+
+  if (total > COI_MAX_FILE_BYTES) {
+    return coiIsSpanish()
+      ? "Los archivos son demasiado grandes (máximo 4 MB en total). Quite o reduzca archivos, o envíelos por correo a " + COI_EMAIL + "."
+      : "Your files are too large (4 MB total maximum). Please remove or shrink files, or email them to " + COI_EMAIL + ".";
+  }
+  return "";
+}
+
+/* ---------- SUBMIT (AJAX, NO REDIRECT TO FORMSUBMIT) ---------- */
+async function sendCoi(form) {
+  const smsCheckbox = document.getElementById("texting_opt_in");
+  const smsHidden = document.getElementById("texting_request_field");
+  if (smsHidden) {
+    smsHidden.value = smsCheckbox && smsCheckbox.checked ? "Yes" : "No";
+  }
+
+  const payload = new FormData(form);
+
+  // We redirect ourselves after success.
+  payload.delete("_next");
+  payload.set("_captcha", "false");
+
+  const email = payload.get("email");
+  if (email) payload.set("_replyto", String(email));
+
+  // Drop empty file entries so FormSubmit doesn't choke on them.
+  const files = payload.getAll("documents").filter(f => f && f.size > 0);
+  payload.delete("documents");
+  files.forEach(f => payload.append("documents", f, f.name));
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), COI_TIMEOUT_MS);
+
+  let res;
+  try {
+    res = await fetch(COI_AJAX_URL, {
+      method: "POST",
+      headers: { Accept: "application/json" },
+      body: payload,
+      signal: controller.signal
     });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let result = null;
+  try {
+    result = await res.json();
+  } catch (_) {
+    /* non-JSON response */
+  }
+
+  const success = result && (result.success === true || result.success === "true");
+  if (!res.ok || !success) {
+    const detail = (result && result.message) || "HTTP " + res.status;
+    throw new Error(detail);
   }
 }
 
-/* ---------- SUBMIT BRIDGE ---------- */
-function initCoiSubmitBridge() {
-  const form = document.getElementById("coiForm");
-  if (!form) return;
+/* ---------- ERROR UI ---------- */
+function showCoiError(message) {
+  clearCoiError();
 
-  const smsCheckbox = document.getElementById("texting_opt_in");
-  const smsHidden = document.getElementById("texting_request_field");
+  const box = document.createElement("div");
+  box.id = "coi-submit-error";
+  box.setAttribute("role", "alert");
+  box.style.cssText =
+    "background:#fef2f2; border:1px solid #fecaca; color:#991b1b; border-radius:10px; padding:12px 14px; margin:12px 0; font-size:0.95rem;";
+  box.textContent = message;
 
-  form.addEventListener("submit", function () {
-    if (smsHidden) {
-      smsHidden.value = smsCheckbox && smsCheckbox.checked ? "Yes" : "No";
-    }
-    // No preventDefault here — allow FormSubmit POST to continue.
-  });
+  const nav = document.querySelector('.form-step[data-step="4"] .wizard-nav');
+  if (nav && nav.parentNode) {
+    nav.parentNode.insertBefore(box, nav);
+  } else {
+    document.getElementById("coiForm")?.appendChild(box);
+  }
+}
+
+function clearCoiError() {
+  document.getElementById("coiForm")?.querySelector("#coi-submit-error")?.remove();
 }
