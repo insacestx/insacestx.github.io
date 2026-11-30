@@ -1170,8 +1170,9 @@ function buildApplicationEmailBody(data, appType, assignment, routingLang) {
   return lines.join("\n");
 }
 
-/* Submit via FormSubmit AJAX (JSON). One request per click; if FormSubmit never answers,
-   one fallback form POST is made. The Submission ID lets you spot a rare duplicate. */
+/* Submit via FormSubmit AJAX (JSON). Office is the primary recipient and the assigned agent is CC'd.
+   If FormSubmit doesn't answer or errors (not 429), ONE retry is sent to office only so the lead is never lost.
+   No form-POST fallback: it lands on FormSubmit's approval page and the email is never delivered. */
 let isSubmitting = false;
 
 async function submitApplication() {
@@ -1287,79 +1288,73 @@ async function sendApplication() {
     `;
   }
 
-  const AJAX_TIMEOUT_MS = 25000;
-  const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), AJAX_TIMEOUT_MS);
+  const AJAX_TIMEOUT_MS = 20000;
 
-  let sent = false;
-  try {
-    const response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify(Object.fromEntries(fields)),
-      signal: controller.signal
+  const postToFormSubmit = async (includeCc) => {
+    const payload = {};
+    fields.forEach(([name, value]) => {
+      if (name === "_cc" && !includeCc) return;
+      payload[name] = value;
     });
+    if (!includeCc && agentEmail !== OFFICE_EMAIL) {
+      payload["Delivery Note"] = `CC to ${agentEmail} failed; sent to office only. Please forward.`;
+    }
 
-    const text = await response.text().catch(() => "");
-    let result = null;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), AJAX_TIMEOUT_MS);
+
     try {
-      result = JSON.parse(text);
-    } catch {
-      result = null;
-    }
+      const response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(payload),
+        signal: controller.signal
+      });
 
-    if (!response.ok || String(result?.success) === "false") {
-      const detail = `HTTP ${response.status}${result?.message ? ` - ${result.message}` : ""}`;
-      console.error("FormSubmit response:", response.status, text);
-      const error = new Error(detail);
-      error.status = response.status;
-      error.detail = detail;
-      error.fromServer = true;
-      throw error;
+      const text = await response.text().catch(() => "");
+      let result = null;
+      try {
+        result = JSON.parse(text);
+      } catch {
+        result = null;
+      }
+
+      if (!response.ok || String(result?.success) === "false") {
+        const detail = `HTTP ${response.status}${result?.message ? ` - ${result.message}` : ""}`;
+        console.error("FormSubmit response:", response.status, text);
+        const error = new Error(detail);
+        error.status = response.status;
+        error.detail = detail;
+        throw error;
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
     }
-    sent = true;
-  } catch (err) {
-    // FormSubmit answered with an error: show it. No answer (timeout/network/CORS): fall back below.
-    if (err?.fromServer) throw err;
-    console.warn("FormSubmit AJAX got no response; falling back to form POST.", err);
-  } finally {
-    window.clearTimeout(timeoutId);
+  };
+
+  const hasCc = agentEmail !== OFFICE_EMAIL && EMAIL_RE.test(agentEmail);
+  console.info(`FormSubmit: sending to ${OFFICE_EMAIL}${hasCc ? ` with CC ${agentEmail}` : ""} (id ${submissionId})`);
+
+  try {
+    await postToFormSubmit(hasCc);
+  } catch (firstErr) {
+    // 429 means we are being rate limited: retrying only makes it worse.
+    if (!hasCc || firstErr?.status === 429) throw firstErr;
+
+    console.warn(`FormSubmit with CC ${agentEmail} failed; retrying once to office only.`, firstErr);
+    await postToFormSubmit(false);
   }
 
-  if (sent) {
-    alert(
-      isSpanish()
-        ? "¡Su solicitud fue enviada y dirigida al agente asignado!"
-        : "Your application was sent and routed to the assigned agent!"
-    );
-    window.location.href = THANK_YOU_URL;
-    return;
-  }
+  alert(
+    isSpanish()
+      ? "¡Su solicitud fue enviada y dirigida al agente asignado!"
+      : "Your application was sent and routed to the assigned agent!"
+  );
 
-  submitViaFormPost(fields, OFFICE_EMAIL);
+  window.location.href = THANK_YOU_URL;
 }
 
-/* Fallback: classic form POST (no CORS/timeout); FormSubmit redirects to _next */
-function submitViaFormPost(fields, officeEmail) {
-  const form = document.createElement("form");
-  form.method = "POST";
-  form.action = `https://formsubmit.co/${officeEmail}`;
-  form.acceptCharset = "UTF-8";
-  form.style.display = "none";
-
-  fields.forEach(([name, value]) => {
-    const input = document.createElement("input");
-    input.type = "hidden";
-    input.name = name;
-    input.value = value;
-    form.appendChild(input);
-  });
-
-  document.body.appendChild(form);
-  form.submit();
-}
-
-/* Show an in-page error when FormSubmit rejects the submission */
+/* Show an in-page error when the submission could not be sent */
 function showSubmitError(retry, detail, status) {
   const container = document.getElementById("wizard-container");
   if (!container) return;
