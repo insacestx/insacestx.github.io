@@ -478,7 +478,6 @@ function renderCommercialDriverRepeater(root, useEs) {
         item[field.key] = inputEl.value;
         formData.driverDetails[index] = { ...item };
       });
-
       inputEl.addEventListener("change", () => {
         item[field.key] = inputEl.value;
         formData.driverDetails[index] = { ...item };
@@ -1171,8 +1170,8 @@ function buildApplicationEmailBody(data, appType, assignment, routingLang) {
   return lines.join("\n");
 }
 
-/* Submit via FormSubmit AJAX: exactly one request per click.
-   Never retried automatically: a retry doubles the load and trips FormSubmit's 429 rate limit. */
+/* Submit via FormSubmit AJAX (JSON). One request per click; if FormSubmit never answers,
+   one fallback form POST is made. The Submission ID lets you spot a rare duplicate. */
 let isSubmitting = false;
 
 async function submitApplication() {
@@ -1258,12 +1257,13 @@ async function sendApplication() {
   ).trim();
   const submissionId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
-  const payload = new FormData();
-  const add = (name, value) => payload.append(name, value == null ? "" : String(value));
+  const fields = [];
+  const add = (name, value) => fields.push([name, value == null ? "" : String(value)]);
 
   add("_subject", subject);
   add("_captcha", "false");
   add("_template", "table");
+  add("_next", THANK_YOU_URL);
   add("_to", OFFICE_EMAIL);
   if (agentEmail !== OFFICE_EMAIL && EMAIL_RE.test(agentEmail)) add("_cc", agentEmail);
   if (EMAIL_RE.test(replyEmail)) add("_replyto", replyEmail);
@@ -1287,14 +1287,16 @@ async function sendApplication() {
     `;
   }
 
+  const AJAX_TIMEOUT_MS = 25000;
   const controller = new AbortController();
-  const timeoutId = window.setTimeout(() => controller.abort(), 20000);
+  const timeoutId = window.setTimeout(() => controller.abort(), AJAX_TIMEOUT_MS);
 
+  let sent = false;
   try {
     const response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
       method: "POST",
-      headers: { Accept: "application/json" },
-      body: payload,
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(Object.fromEntries(fields)),
       signal: controller.signal
     });
 
@@ -1312,22 +1314,52 @@ async function sendApplication() {
       const error = new Error(detail);
       error.status = response.status;
       error.detail = detail;
+      error.fromServer = true;
       throw error;
     }
+    sent = true;
+  } catch (err) {
+    // FormSubmit answered with an error: show it. No answer (timeout/network/CORS): fall back below.
+    if (err?.fromServer) throw err;
+    console.warn("FormSubmit AJAX got no response; falling back to form POST.", err);
   } finally {
     window.clearTimeout(timeoutId);
   }
 
-  alert(
-    isSpanish()
-      ? "¡Su solicitud fue enviada y dirigida al agente asignado!"
-      : "Your application was sent and routed to the assigned agent!"
-  );
+  if (sent) {
+    alert(
+      isSpanish()
+        ? "¡Su solicitud fue enviada y dirigida al agente asignado!"
+        : "Your application was sent and routed to the assigned agent!"
+    );
+    window.location.href = THANK_YOU_URL;
+    return;
+  }
 
-  window.location.href = THANK_YOU_URL;
+  submitViaFormPost(fields, OFFICE_EMAIL);
 }
 
-/* Show an in-page error (never navigate to FormSubmit's own pages) */
+/* Fallback: classic form POST (no CORS/timeout); FormSubmit redirects to _next */
+function submitViaFormPost(fields, officeEmail) {
+  const form = document.createElement("form");
+  form.method = "POST";
+  form.action = `https://formsubmit.co/${officeEmail}`;
+  form.acceptCharset = "UTF-8";
+  form.style.display = "none";
+
+  fields.forEach(([name, value]) => {
+    const input = document.createElement("input");
+    input.type = "hidden";
+    input.name = name;
+    input.value = value;
+    form.appendChild(input);
+  });
+
+  document.body.appendChild(form);
+  form.submit();
+}
+
+/* Show an in-page error when FormSubmit rejects the submission */
 function showSubmitError(retry, detail, status) {
   const container = document.getElementById("wizard-container");
   if (!container) return;
