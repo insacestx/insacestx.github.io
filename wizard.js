@@ -1170,8 +1170,9 @@ function buildApplicationEmailBody(data, appType, assignment, routingLang) {
   return lines.join("\n");
 }
 
-/* Submit via FormSubmit AJAX (JSON). Office is the primary recipient and the assigned agent is CC'd.
-   If FormSubmit doesn't answer or errors (not 429), ONE retry is sent to office only so the lead is never lost.
+/* Submit via FormSubmit AJAX. Office is the primary recipient and the assigned agent is CC'd.
+   If FormSubmit answers with an error (not 429) while a CC is set, ONE retry is sent to office only.
+   Timeouts/network failures are not retried; the error screen offers a mailto fallback instead.
    No form-POST fallback: it lands on FormSubmit's approval page and the email is never delivered. */
 let isSubmitting = false;
 
@@ -1187,7 +1188,8 @@ async function submitApplication() {
     showSubmitError(
       () => submitApplication(),
       err?.detail || String(err?.message || err),
-      err?.status
+      err?.status,
+      err?.mailtoFallback
     );
   }
 }
@@ -1305,12 +1307,23 @@ async function sendApplication() {
     const timeoutId = window.setTimeout(() => controller.abort(), AJAX_TIMEOUT_MS);
 
     try {
-      const response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
-        method: "POST",
-        headers: { Accept: "application/json" },
-        body: payload,
-        signal: controller.signal
-      });
+      let response;
+      try {
+        response = await fetch(`https://formsubmit.co/ajax/${OFFICE_EMAIL}`, {
+          method: "POST",
+          headers: { Accept: "application/json" },
+          body: payload,
+          signal: controller.signal
+        });
+      } catch (netErr) {
+        const timedOut = netErr?.name === "AbortError";
+        const error = new Error(timedOut ? "Request timed out" : "Network error");
+        error.network = true;
+        error.detail = timedOut
+          ? (isSpanish() ? "El servidor tardó demasiado en responder." : "The server took too long to respond.")
+          : (isSpanish() ? "No se pudo conectar con el servidor." : "Could not reach the server.");
+        throw error;
+      }
 
       const text = await response.text().catch(() => "");
       let result = null;
@@ -1340,10 +1353,19 @@ async function sendApplication() {
     await postToFormSubmit(hasCc);
   } catch (firstErr) {
     // 429 means we are being rate limited: retrying only makes it worse.
-    if (!hasCc || firstErr?.status === 429) throw firstErr;
+    // Timeouts/network failures would hit the same unreachable host, so skip the retry too.
+    if (!hasCc || firstErr?.status === 429 || firstErr?.network) {
+      firstErr.mailtoFallback = { subject, body };
+      throw firstErr;
+    }
 
     console.warn(`FormSubmit with CC ${agentEmail} failed; retrying once to office only.`, firstErr);
-    await postToFormSubmit(false);
+    try {
+      await postToFormSubmit(false);
+    } catch (secondErr) {
+      secondErr.mailtoFallback = { subject, body };
+      throw secondErr;
+    }
   }
 
   alert(
@@ -1356,7 +1378,7 @@ async function sendApplication() {
 }
 
 /* Show an in-page error when the submission could not be sent */
-function showSubmitError(retry, detail, status) {
+function showSubmitError(retry, detail, status, fallback) {
   const container = document.getElementById("wizard-container");
   if (!container) return;
 
@@ -1371,6 +1393,14 @@ function showSubmitError(retry, detail, status) {
         ? "Por favor intente de nuevo. Si el problema continúa, escríbanos a office@insaces.com."
         : "Please try again. If the problem continues, email us at office@insaces.com.");
 
+  // Truncate the body so the mailto URL stays within mail-client length limits.
+  const mailtoHref = fallback
+    ? `mailto:office@insaces.com?subject=${encodeURIComponent(fallback.subject)}&amp;body=${encodeURIComponent(String(fallback.body || "").slice(0, 1800))}`
+    : "";
+  const mailtoLink = mailtoHref
+    ? `<p style="margin:0 0 16px; font-size:0.9rem;"><a href="${mailtoHref}" style="color:#d40000; font-weight:600;">${es ? "O envíe su solicitud por correo electrónico" : "Or send your application by email instead"}</a></p>`
+    : "";
+
   container.innerHTML = `
     <div style="background:#fff; border:1px solid #fee2e2; border-radius:12px; padding:28px; max-width:680px; margin:0 auto; text-align:center;">
       <h3 style="margin:0 0 10px; color:#111827;">
@@ -1378,6 +1408,7 @@ function showSubmitError(retry, detail, status) {
       </h3>
       <p style="margin:0 0 16px; color:#6b7280;">${message}</p>
       ${safeDetail ? `<p style="margin:0 0 16px; color:#9ca3af; font-size:0.85rem;">Details: ${safeDetail}</p>` : ""}
+      ${mailtoLink}
       <button type="button" id="wizard-retry-submit" class="wizard-btn next">${es ? "Intentar de nuevo" : "Try Again"}</button>
       <button type="button" id="wizard-back-review" class="wizard-btn back">${es ? "Regresar" : "Back"}</button>
     </div>
