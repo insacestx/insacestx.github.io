@@ -16,7 +16,7 @@
     content="Read real client testimonials for ACES Insurance Services, a trusted bilingual independent insurance agency in Texas for auto, home, life, and commercial coverage."
   />
 
-  <link rel="canonical" href="https://www.acesinsurancetx.com/testimonials.html" />
+  <link rel="canonical" href="https://insaces.com/testimonials.html" />
   <meta name="robots" content="index,follow" />
 
   <meta property="og:type" content="website" />
@@ -25,7 +25,7 @@
     property="og:description"
     content="See what Texas clients say about ACES Insurance Services and share your review on Google."
   />
-  <meta property="og:url" content="https://www.acesinsurancetx.com/testimonials.html" />
+  <meta property="og:url" content="https://insaces.com/testimonials.html" />
 
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="Client Testimonials | ACES Insurance Services" />
@@ -89,6 +89,21 @@
         >
           <div class="sk-ww-google-reviews" data-embed-id="25695742"></div>
         </div>
+
+        <!-- Shown only if the live widget fails to load -->
+        <p id="reviews-fallback"
+           style="display:none; text-align:center; margin:16px 0;"
+           data-en="Our live reviews are taking a moment to load. You can read and share reviews directly on Google."
+           data-es="Nuestras reseñas en vivo tardan en cargar. Puede leer y compartir reseñas directamente en Google.">
+          Our live reviews are taking a moment to load. You can read and share reviews directly on Google.
+        </p>
+
+        <noscript>
+          <p style="text-align:center; margin:16px 0;">
+            Please enable JavaScript to see our live Google reviews, or visit
+            <a href="https://g.page/r/CZzW0Z0n0eHPEBM/review" target="_blank" rel="noopener noreferrer">our Google page</a>.
+          </p>
+        </noscript>
       </section>
 
       <div class="leave-review-wrap leave-review-wrap--bottom">
@@ -110,5 +125,21 @@
   <footer id="aces-footer"></footer>
 
   <script src="https://widgets.sociablekit.com/google-reviews/widget.js" defer></script>
+
+  <script>
+    // If the widget has not rendered after 8 seconds, show the fallback message.
+    window.addEventListener("load", function () {
+      setTimeout(function () {
+        var widget = document.querySelector(".sk-ww-google-reviews");
+        var fallback = document.getElementById("reviews-fallback");
+        if (!fallback) return;
+        if (!widget || widget.innerHTML.trim() === "") {
+          fallback.style.display = "block";
+          var es = (localStorage.getItem("acesLang") || "en") === "es";
+          fallback.textContent = es ? fallback.dataset.es : fallback.dataset.en;
+        }
+      }, 8000);
+    });
+  </script>
 </body>
 </html>
